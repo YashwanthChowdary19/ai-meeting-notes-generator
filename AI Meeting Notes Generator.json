@@ -1,0 +1,704 @@
+{
+  "name": "AI Meeting Notes Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "\nconst body = $json.body ?? $json;\nconst errors = [];\nconst title = typeof body.meeting_title === 'string' ? body.meeting_title.trim() : '';\nconst date = typeof body.meeting_date === 'string' ? body.meeting_date.trim() : '';\nlet participants = body.participants;\nif (typeof participants === 'string') {\n  participants = participants.split(',').map(p => p.trim()).filter(Boolean);\n}\nconst transcript = typeof body.transcript === 'string' ? body.transcript.trim() : '';\n\nif (!title) errors.push('meeting_title is required');\nif (!date) errors.push('meeting_date is required');\nif (!Array.isArray(participants) || participants.length === 0) errors.push('participants must be a non-empty list');\nif (!transcript) errors.push('transcript is required');\nif (errors.length) throw new Error('Invalid input: ' + errors.join('; '));\n\nconst estimatedTokens = Math.ceil(transcript.length / 4);\n\nreturn [{\n  json: {\n    meeting_title: title,\n    meeting_date: date,\n    participants,\n    transcript,\n    characterCount: transcript.length,\n    estimatedTokens,\n    needsChunking: estimatedTokens > 30000\n  }\n}];\n"
+      },
+      "id": "3b21a615-74a6-4e8c-bf2f-882df878bc0b",
+      "name": "Code in JavaScript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "12086cf8-1d5d-4b95-9bce-f5e8343600ab",
+              "leftValue": "={{ $json.estimatedTokens }}",
+              "rightValue": 30000,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "db377cb1-fe86-486b-9bc2-1eae134dc020",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst input = $input.first().json;\nconst transcript = input.transcript;\n\nconst MAX_CHARS = 40000;\nconst OVERLAP = 1000;\n\nconst chunks = [];\nlet start = 0;\n\nwhile (start < transcript.length) {\n  let end = Math.min(start + MAX_CHARS, transcript.length);\n\n  // Prefer paragraph boundaries, then line breaks\n  if (end < transcript.length) {\n    const minEnd = start + MAX_CHARS * 0.7;\n    let boundary = transcript.lastIndexOf('\\n\\n', end);\n    if (boundary < minEnd) boundary = transcript.lastIndexOf('\\n', end);\n    if (boundary >= minEnd) end = boundary;\n  }\n\n  const chunkText = transcript.slice(start, end).trim();\n  if (chunkText) chunks.push(chunkText);\n\n  if (end >= transcript.length) break;\n  start = Math.max(end - OVERLAP, start + 1);\n}\n\nreturn chunks.map((chunk, index) => ({\n  json: {\n    meeting_title: input.meeting_title,\n    meeting_date: input.meeting_date,\n    participants: input.participants,\n    chunkIndex: index + 1,\n    totalChunks: chunks.length,\n    chunkText: chunk,\n    characterCount: chunk.length\n  }\n}));\n"
+      },
+      "id": "34e33e13-05ec-42c8-84c4-2564a04876e7",
+      "name": "Code in JavaScript1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "models/gemini-3-flash-preview"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=**Output:**\n\nReturn JSON:\n\n```json\n{\n  \"summary\": \"...\",\n  \"decisions\": [],\n  \"actions\": [\n    {\n      \"who\": \"\",\n      \"what\": \"\",\n      \"due\": \"\"\n    }\n  ],\n  \"risks\": []\n}\n```\n\n**Rules:**\n- Use only what's in the provided transcript.\n- If the owner is unclear, mark it as `\"unassigned\"`.\n- Capture all relevant information from the provided transcript chunk.\n- Do not invent information.\n- Return well-formed JSON only, without additional prose.\n\n**Transcript:**\n\n{{ $json.chunkText || $json.transcript }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "e26c24d9-5c1d-4eae-b1d8-3748c560db2d",
+      "name": "Model for Long Transcript",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        -96
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": null,
+          "name": "",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "models/gemini-3-flash-preview"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=# ROLE\nYou are an expert AI meeting analyst specializing in meeting summarization, decision extraction, action-item tracking, and risk identification.\n\n# TASK\nAnalyze the provided meeting transcript and extract all important meeting information. Generate a concise, accurate, and structured summary in JSON format.\n\n# MEETING CONTEXT\nMeeting Title: {{ $json.meeting_title }}\n\nMeeting Date: {{ $json.meeting_date }}\n\nParticipants: {{ JSON.stringify($json.participants) }}\n\n# ANALYSIS REQUIREMENTS\n\n1. SUMMARY\n- Summarize the main topics discussed.\n- Capture important updates, progress, and discussions.\n- Preserve important technical and business details.\n- Avoid unnecessary repetition.\n\n2. DECISIONS\n- Extract decisions explicitly agreed upon.\n- Include only confirmed decisions.\n- Do not interpret suggestions or opinions as final decisions.\n\n3. ACTION ITEMS\n- Identify tasks and responsibilities assigned.\n- Extract the responsible person's name.\n- Clearly describe what needs to be done.\n- Extract deadlines when explicitly mentioned.\n\n4. RISKS\n- Identify explicitly mentioned risks, blockers, challenges, and dependencies.\n- Briefly explain each risk.\n- Do not invent potential risks.\n\n# RULES AND CONSTRAINTS\n- Use ONLY information available in the provided transcript.\n- Never hallucinate names, facts, decisions, deadlines, or responsibilities.\n- If an action item's owner is unclear, use \"unassigned\".\n- If a deadline is not mentioned, use \"not specified\".\n- If no decisions, actions, or risks are found, return an empty array.\n- Do not confuse suggestions with confirmed decisions.\n- Preserve the original meaning of the conversation.\n- Do not assume the transcript contains the entire meeting.\n- Do not create an overall meeting conclusion.\n\n# OUTPUT FORMAT\nReturn strictly valid JSON using this structure:\n\n{\n  \"meeting_title\": \"{{ $json.meeting_title }}\",\n  \"meeting_date\": \"{{ $json.meeting_date }}\",\n  \"summary\": \"Concise summary of the discussion\",\n  \"decisions\": [],\n  \"actions\": [\n    {\n      \"who\": \"Person's name or unassigned\",\n      \"what\": \"Specific task description\",\n      \"due\": \"Deadline or not specified\"\n    }\n  ],\n  \"risks\": []\n}\n\n# OUTPUT INSTRUCTIONS\n- Return JSON only.\n- Do not use Markdown code fences.\n- Do not include introductory or concluding text.\n- Ensure all JSON strings are properly escaped.\n- Follow the exact JSON structure.\n- Do not omit relevant information.\n\n# MEETING TRANSCRIPT\n\n{{ $json.chunkText || $json.transcript }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "3e5b8424-29ac-4992-80b9-84078be4e70d",
+      "name": "Model for Small Transcript",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        96
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": null,
+          "name": "",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "9e172f4f-845c-44ac-9ee2-66767c3fd36e",
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.3,
+      "position": [
+        1216,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Code in JavaScript').first().json;\n\nconst summaries = $input.all().map((item, index) => {\n  const j = item.json;\n  let raw = j.content?.parts?.map(p => p.text ?? '').join('') ?? j.text ?? j.output ?? '';\n  raw = String(raw);\n  const s = raw.indexOf('{');\n  const e = raw.lastIndexOf('}');\n  if (s >= 0 && e > s) raw = raw.slice(s, e + 1);\n\n  let parsed;\n  try {\n    parsed = JSON.parse(raw);\n  } catch (err) {\n    parsed = { summary: raw, decisions: [], actions: [], risks: [], parse_error: true };\n  }\n  return { chunk: index + 1, ...parsed };\n});\n\nreturn [{\n  json: {\n    meeting_title: meta.meeting_title,\n    meeting_date: meta.meeting_date,\n    participants: meta.participants,\n    chunk_count: summaries.length,\n    intermediate_summaries: summaries\n  }\n}];"
+      },
+      "id": "9416b09b-c60e-4783-9e15-ffcd1811af4a",
+      "name": "Code in JavaScript2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "models/gemini-3-flash-preview"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=# ROLE\nYou are an expert meeting analyst producing the final consolidated meeting report.\n\n# TASK\nBelow are intermediate JSON summaries of consecutive parts (chunks) of ONE meeting. Chunks overlap slightly, so the same information may appear twice. Merge them into ONE final report.\n\n# MEETING CONTEXT\nTitle: {{ $json.meeting_title }}\nDate: {{ $json.meeting_date }}\nParticipants: {{ JSON.stringify($json.participants) }}\n\n# RULES\n- Use ONLY information in the intermediate summaries. Never invent facts, names, decisions or deadlines.\n- Remove duplicate or overlapping items.\n- Preserve every important decision, action item, owner, deadline and risk.\n- If an action item owner is unclear, use \"unassigned\". If no deadline is given, use \"not specified\".\n- Write the summary as a clear, well-organised narrative covering the whole meeting.\n\n# OUTPUT\nReturn strictly valid JSON only, no Markdown fences, no extra text:\n{\n  \"summary\": \"Consolidated summary of the whole meeting\",\n  \"decisions\": [\"...\"],\n  \"actions\": [{ \"who\": \"name or unassigned\", \"what\": \"task\", \"due\": \"deadline or not specified\" }],\n  \"risks\": [\"...\"]\n}\n\n# INTERMEDIATE SUMMARIES\n{{ JSON.stringify($json.intermediate_summaries) }}"
+            }
+          ]
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "3a792786-d089-40f2-b617-216c01a17c22",
+      "name": "Final Meeting Notes",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        944,
+        -96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": null,
+          "name": "Gateway credits",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Code in JavaScript2').first().json;\nconst j = $input.first().json;\n\nlet raw = j.content?.parts?.map(p => p.text ?? '').join('') ?? j.text ?? '';\nraw = String(raw);\nconst s = raw.indexOf('{');\nconst e = raw.lastIndexOf('}');\nif (s >= 0 && e > s) raw = raw.slice(s, e + 1);\n\nlet r;\ntry {\n  r = JSON.parse(raw);\n} catch (err) {\n  throw new Error('Final Gemini output is not valid JSON: ' + raw.slice(0, 300));\n}\n\nconst bullets = (arr, fmt) =>\n  Array.isArray(arr) && arr.length ? arr.map(x => '\\u2022 ' + fmt(x)).join('\\n') : 'None identified.';\n\nconst participants = Array.isArray(meta.participants) ? meta.participants.join(', ') : String(meta.participants);\n\nconst documentText =\n  meta.meeting_title + '\\n\\n' +\n  'Date: ' + meta.meeting_date + '\\n' +\n  'Participants: ' + participants + '\\n\\n' +\n  'SUMMARY\\n' + (r.summary || 'No summary available.') + '\\n\\n' +\n  'DECISIONS\\n' + bullets(r.decisions, d => (typeof d === 'string' ? d : JSON.stringify(d))) + '\\n\\n' +\n  'ACTION ITEMS\\n' + bullets(r.actions, a => (a.who || 'unassigned') + ': ' + (a.what || '') + ' (Due: ' + (a.due || 'not specified') + ')') + '\\n\\n' +\n  'RISKS\\n' + bullets(r.risks, x => (typeof x === 'string' ? x : JSON.stringify(x))) + '\\n';\n\nreturn [{\n  json: {\n    meeting_title: meta.meeting_title,\n    meeting_date: meta.meeting_date,\n    participants,\n    documentTitle: 'Meeting Notes - ' + meta.meeting_title + ' (' + meta.meeting_date + ')',\n    documentText\n  }\n}];"
+      },
+      "id": "b40d4baf-2f68-4a66-8a75-8297a113cd00",
+      "name": "Build Document",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "folderId": "default",
+        "title": "={{ $json.documentTitle }}"
+      },
+      "id": "ddf37e47-95a7-4ef9-a550-90b113078016",
+      "name": "Create Document",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        -96
+      ],
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "LCaD1gHQuu02aYEo",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentURL": "={{ $json.id }}",
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "insert",
+              "text": "={{ $('Build Document').item.json.documentText }}"
+            }
+          ]
+        }
+      },
+      "id": "c352d00a-1b40-4462-8353-05170585726c",
+      "name": "Write Meeting Notes",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        1744,
+        -96
+      ],
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "LCaD1gHQuu02aYEo",
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "#project-management",
+          "mode": "name"
+        },
+        "text": "=New meeting notes are ready: *{{ $('Build Document').item.json.meeting_title }}* ({{ $('Build Document').item.json.meeting_date }})\nParticipants: {{ $('Build Document').item.json.participants }}\nDocument: https://docs.google.com/document/d/{{ $('Create Document').item.json.id }}/edit",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "5689c733-10b5-4b5c-9f50-2bf64256d792",
+      "name": "Notify Team on Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1968,
+        -96
+      ],
+      "webhookId": "cfee1d58-6f55-48c7-ac44-8a6e3e48f5f9",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "SEMhqFFJbPC5Y4zi",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "formTitle": "Upload Meeting Recording",
+        "formDescription": "Upload an MP3, WAV, M4A or MP4 recording. The meeting notes will be generated and shared on Slack.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Meeting Title",
+              "fieldName": "meeting_title",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Meeting Date",
+              "fieldType": "date",
+              "fieldName": "meeting_date",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Participants",
+              "fieldType": "textarea",
+              "fieldName": "participants",
+              "placeholder": "Comma-separated names, e.g. Asha, Ravi",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Recording",
+              "fieldType": "file",
+              "fieldName": "recording",
+              "multipleFiles": false,
+              "acceptFileTypes": ".mp3,.wav,.m4a,.mp4",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {
+          "path": "meeting-recording-upload",
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "Recording received. The meeting notes will be posted to Slack when they are ready."
+            }
+          }
+        }
+      },
+      "id": "89a4175d-3946-4514-b556-ebdf3c7b3b67",
+      "name": "Upload Meeting Recording",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.8,
+      "position": [
+        -608,
+        -320
+      ],
+      "webhookId": "160d1b00-ef7b-4b2b-920d-c282ec839742"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst j = item.json;\nconst errors = [];\n\nconst title = String(j.meeting_title ?? j['Meeting Title'] ?? '').trim();\nconst date = String(j.meeting_date ?? j['Meeting Date'] ?? '').trim();\nconst rawParticipants = j.participants ?? j['Participants'] ?? '';\nconst participants = (Array.isArray(rawParticipants) ? rawParticipants : String(rawParticipants).split(/[,\\n]/))\n  .map(p => String(p).trim())\n  .filter(Boolean);\n\nconst bin = item.binary || {};\nconst key = Object.keys(bin)[0];\nconst file = key ? bin[key] : null;\n\nconst AUDIO = ['mp3', 'wav', 'm4a'];\nconst VIDEO = ['mp4'];\nconst MIME_TO_EXT = {\n  'audio/mpeg': 'mp3', 'audio/mp3': 'mp3',\n  'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav',\n  'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a',\n  'video/mp4': 'mp4'\n};\n\nlet ext = '';\nif (file) {\n  ext = String(file.fileExtension || (file.fileName || '').split('.').pop() || '').toLowerCase();\n  if (![...AUDIO, ...VIDEO].includes(ext)) ext = MIME_TO_EXT[String(file.mimeType || '').toLowerCase()] || ext;\n}\n\nif (!title) errors.push('meeting title is required');\nif (!date) errors.push('meeting date is required');\nif (participants.length === 0) errors.push('at least one participant is required');\nif (!file) errors.push('a recording file is required');\nelse if (![...AUDIO, ...VIDEO].includes(ext)) errors.push('unsupported file format \".' + ext + '\" (allowed: MP3, WAV, M4A, MP4)');\n\nif (errors.length) throw new Error('Invalid upload: ' + errors.join('; '));\n\nreturn [{\n  json: {\n    meeting_title: title,\n    meeting_date: date,\n    participants,\n    fileName: file.fileName || ('recording.' + ext),\n    fileExtension: ext,\n    isVideo: VIDEO.includes(ext)\n  },\n  binary: { recording: file }\n}];"
+      },
+      "id": "fdcbac9d-2861-44c8-a33d-4e6952a19104",
+      "name": "Validate Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -336,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.isVideo }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c89915a7-b736-478a-bdec-1e0af18fd93f",
+      "name": "Is Video?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        -112,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "analyze",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "models/gemini-3.6-flash"
+        },
+        "text": "=Transcribe this meeting recording completely and verbatim, in the language that is spoken.\nIdentify each distinct speaker and label every speaker turn as \"Speaker 1:\", \"Speaker 2:\", and so on. Use a real name instead of a label only if the person is clearly introduced or addressed by that name in the recording.\nParticipants of this meeting, for reference only (do not guess who is who): {{ $json.participants.join(', ') }}.\nPut each speaker turn on its own line, separated by a blank line.\nDo not summarize. Do not add headings, timestamps or commentary. Write [inaudible] for unclear passages.\nIf the recording contains no speech, return exactly: NO_SPEECH",
+        "inputType": "binary",
+        "binaryPropertyName": "recording",
+        "options": {
+          "maxOutputTokens": 60000
+        }
+      },
+      "id": "5350948f-0fc0-42fc-bba0-f5eb99fbfa92",
+      "name": "Transcribe Video",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        112,
+        -192
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "audio",
+        "operation": "analyze",
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "models/gemini-3.6-flash"
+        },
+        "text": "=Transcribe this meeting recording completely and verbatim, in the language that is spoken.\nIdentify each distinct speaker and label every speaker turn as \"Speaker 1:\", \"Speaker 2:\", and so on. Use a real name instead of a label only if the person is clearly introduced or addressed by that name in the recording.\nParticipants of this meeting, for reference only (do not guess who is who): {{ $json.participants.join(', ') }}.\nPut each speaker turn on its own line, separated by a blank line.\nDo not summarize. Do not add headings, timestamps or commentary. Write [inaudible] for unclear passages.\nIf the recording contains no speech, return exactly: NO_SPEECH",
+        "inputType": "binary",
+        "binaryPropertyName": "recording",
+        "options": {
+          "maxOutputTokens": 60000
+        }
+      },
+      "id": "a2896edb-394d-48ec-9c2c-7034dd2eda94",
+      "name": "Transcribe Audio",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        112,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Validate Upload').first().json;\nconst j = $input.first().json;\n\nlet text = '';\nif (j.content && typeof j.content === 'object') {\n  text = (j.content.parts || []).map(p => p.text ?? '').join('');\n} else {\n  text = j.content ?? j.text ?? '';\n}\ntext = String(text).trim();\n\nif (!text || text === 'NO_SPEECH' || text.length < 20) {\n  throw new Error('No speech could be transcribed from \"' + meta.fileName + '\". Check that the recording has clear, audible speech.');\n}\n\nreturn [{\n  json: {\n    meeting_title: meta.meeting_title,\n    meeting_date: meta.meeting_date,\n    participants: meta.participants,\n    transcript: text,\n    source: 'recording',\n    fileName: meta.fileName\n  }\n}];"
+      },
+      "id": "85af7e4d-3aef-48f4-9ac0-f7148cab3580",
+      "name": "Prepare Transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        -96
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Model for Small Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "Model for Long Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Model for Long Transcript": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Model for Small Transcript": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Final Meeting Notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Meeting Notes": {
+      "main": [
+        [
+          {
+            "node": "Build Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Document": {
+      "main": [
+        [
+          {
+            "node": "Create Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Document": {
+      "main": [
+        [
+          {
+            "node": "Write Meeting Notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Meeting Notes": {
+      "main": [
+        [
+          {
+            "node": "Notify Team on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Meeting Recording": {
+      "main": [
+        [
+          {
+            "node": "Validate Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Upload": {
+      "main": [
+        [
+          {
+            "node": "Is Video?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Video?": {
+      "main": [
+        [
+          {
+            "node": "Transcribe Video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Transcribe Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Video": {
+      "main": [
+        [
+          {
+            "node": "Prepare Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Audio": {
+      "main": [
+        [
+          {
+            "node": "Prepare Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Transcript": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b52bfa36-f925-408c-b4d3-57578aa38605",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "873921eeaed3f0bd03fef348284be5abc93703d12891d6982ff859b4790b495e"
+  },
+  "nodeGroups": [
+    {
+      "id": "fdd3e8a1-df33-4204-937c-47f95d4738d8",
+      "name": "Analyze transcript",
+      "nodeIds": [
+        "db377cb1-fe86-486b-9bc2-1eae134dc020",
+        "34e33e13-05ec-42c8-84c4-2564a04876e7",
+        "e26c24d9-5c1d-4eae-b1d8-3748c560db2d",
+        "3e5b8424-29ac-4992-80b9-84078be4e70d",
+        "9e172f4f-845c-44ac-9ee2-66767c3fd36e",
+        "9416b09b-c60e-4783-9e15-ffcd1811af4a"
+      ],
+      "description": "Sends the transcript to Gemini whole or in chunks, then combines all partial summaries into one set"
+    },
+    {
+      "id": "4b7302e0-d0df-461a-97df-111a90c55f12",
+      "name": "Publish meeting notes",
+      "nodeIds": [
+        "3a792786-d089-40f2-b617-216c01a17c22",
+        "b40d4baf-2f68-4a66-8a75-8297a113cd00",
+        "ddf37e47-95a7-4ef9-a550-90b113078016",
+        "c352d00a-1b40-4462-8353-05170585726c",
+        "5689c733-10b5-4b5c-9f50-2bf64256d792"
+      ],
+      "description": "Consolidates summaries into one report, saves it as a Google Doc, then posts the link to Slack"
+    },
+    {
+      "id": "7e50c086-7ae8-4037-9273-c5654f40b1b4",
+      "name": "Transcribe recording",
+      "nodeIds": [
+        "fdcbac9d-2861-44c8-a33d-4e6952a19104",
+        "c89915a7-b736-478a-bdec-1e0af18fd93f",
+        "5350948f-0fc0-42fc-bba0-f5eb99fbfa92",
+        "a2896edb-394d-48ec-9c2c-7034dd2eda94",
+        "85af7e4d-3aef-48f4-9ac0-f7148cab3580"
+      ],
+      "description": "Checks the uploaded recording, has Gemini write a speaker-labelled transcript, and hands it to the notes flow"
+    }
+  ],
+  "id": "z9gViEGmk4tjxgdn",
+  "tags": []
+}
